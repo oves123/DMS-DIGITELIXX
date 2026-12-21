@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { drizzle } from 'drizzle-orm/d1';
-import { eq, or, inArray, desc, like } from 'drizzle-orm';
+import { eq, or, inArray, desc, like, and, ne } from 'drizzle-orm';
 import * as schema from '../db/schema';
 import { generateInvoicePdf } from '../services/pdfService';
 import type { Env } from '../index';
@@ -268,6 +268,18 @@ router.put('/:id/execute', async (c) => {
 
         if (!order) return c.json({ message: 'Order not found' }, 404);
         if (order.status === 'EXECUTED') return c.json({ message: 'Order is already executed' }, 400);
+
+        const existingInvoice = await db.query.invoices.findFirst({ where: eq(schema.invoices.order_id, order.id) });
+        if (existingInvoice) return c.json({ message: 'Invoice already exists for this order' }, 400);
+
+        // Atomically claim the order so concurrent/double-click requests cannot execute it twice
+        const claimed = await db.update(schema.orders)
+            .set({ status: 'EXECUTED', execution_date: new Date() })
+            .where(and(eq(schema.orders.id, order.id), ne(schema.orders.status, 'EXECUTED')))
+            .returning({ id: schema.orders.id });
+        if (!claimed || claimed.length === 0) {
+            return c.json({ message: 'Order is already executed' }, 400);
+        }
 
         const orderItems = await db.select().from(schema.orderItems).where(eq(schema.orderItems.order_id, order.id));
         const user = await db.query.users.findFirst({ where: eq(schema.users.id, order.distributor_id) });
